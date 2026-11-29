@@ -17,7 +17,6 @@ so solver call signatures remain compact and easier to reason about.
 
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import List, Optional
 
 import numpy as np
 
@@ -179,8 +178,8 @@ class MaterialData:
     total: np.ndarray
     scatter: np.ndarray
     fission: np.ndarray
-    chi: Optional[np.ndarray] = None
-    velocity: Optional[np.ndarray] = None
+    chi: np.ndarray | None = None
+    velocity: np.ndarray | None = None
 
 
 @dataclass
@@ -211,7 +210,7 @@ class CompactSource:
 
     values: np.ndarray
     index: np.ndarray
-    scale: Optional[np.ndarray] = None
+    scale: np.ndarray | None = None
 
     def __post_init__(self):
         self.values = np.asarray(self.values, dtype=np.float64)
@@ -381,12 +380,12 @@ class SourceData:
 
     external: np.ndarray
     boundary_x: np.ndarray
-    boundary_y: Optional[np.ndarray] = None
-    initial_flux: Optional[np.ndarray] = None
-    initial_flux_x: Optional[np.ndarray] = None
-    initial_flux_y: Optional[np.ndarray] = None
-    boundary_z: Optional[np.ndarray] = None
-    initial_flux_z: Optional[np.ndarray] = None
+    boundary_y: np.ndarray | None = None
+    initial_flux: np.ndarray | None = None
+    initial_flux_x: np.ndarray | None = None
+    initial_flux_y: np.ndarray | None = None
+    boundary_z: np.ndarray | None = None
+    initial_flux_z: np.ndarray | None = None
 
 
 @dataclass
@@ -411,10 +410,10 @@ class QuadratureData:
 
     angle_x: np.ndarray
     angle_w: np.ndarray
-    angle_y: Optional[np.ndarray] = None
-    angle_z: Optional[np.ndarray] = None
-    P: Optional[np.ndarray] = None
-    P_weights: Optional[np.ndarray] = None
+    angle_y: np.ndarray | None = None
+    angle_z: np.ndarray | None = None
+    P: np.ndarray | None = None
+    P_weights: np.ndarray | None = None
 
 
 @dataclass
@@ -447,13 +446,13 @@ class GeometryData:
 
     medium_map: np.ndarray
     delta_x: np.ndarray
-    delta_y: Optional[np.ndarray] = None
-    bc_x: Optional[List[int]] = field(default_factory=_default_vacuum_bc)
-    bc_y: Optional[List[int]] = field(default_factory=_default_vacuum_bc)
+    delta_y: np.ndarray | None = None
+    bc_x: list[int] = field(default_factory=_default_vacuum_bc)
+    bc_y: list[int] = field(default_factory=_default_vacuum_bc)
     geometry: Geometry = Geometry.SLAB1D
     space_disc: SpatialDiscretization = SpatialDiscretization.DIAMOND
-    delta_z: Optional[np.ndarray] = None
-    bc_z: Optional[List[int]] = field(default_factory=_default_vacuum_bc)
+    delta_z: np.ndarray | None = None
+    bc_z: list[int] = field(default_factory=_default_vacuum_bc)
 
 
 @dataclass
@@ -485,8 +484,10 @@ class TimeDependentData:
     ----------
     steps : int
         Number of time steps.
-    dt : float
-        Time step width.
+    dt : float or numpy.ndarray
+        Time step width, or the width of each step, shape ``(steps,)``.
+        The width can only change between steps for BDF1 and TR-BDF2 in
+        ``timed2d``, ``hybrid2d`` and ``vhybrid2d.adaptive_time_dependent``.
     time_disc : TemporalDiscretization
         Temporal discretization type.
     save_to_file : str, optional
@@ -499,9 +500,9 @@ class TimeDependentData:
     """
 
     steps: int = 0
-    dt: float = 1.0
+    dt: float | np.ndarray = 1.0
     time_disc: TemporalDiscretization = TemporalDiscretization.BDF1
-    save_to_file: Optional[str] = None
+    save_to_file: str | None = None
 
 
 @dataclass
@@ -651,8 +652,8 @@ class ProblemParameters:
     materials: int
     geometry: Geometry
     space_disc: SpatialDiscretization
-    bc_x: List[int]
-    bc_y: List[int]
+    bc_x: list[int]
+    bc_y: list[int]
     steps: int
     dt: float
     time_disc: TemporalDiscretization
@@ -673,7 +674,7 @@ class ProblemParameters:
     tol_keff: float
     moments: int = 1
     cells_z: int = 1
-    bc_z: List[int] = field(default_factory=_default_vacuum_bc)
+    bc_z: list[int] = field(default_factory=_default_vacuum_bc)
 
 
 def create_params(materials, quadrature, geometry, solver, time=None):

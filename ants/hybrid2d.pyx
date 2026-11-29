@@ -19,6 +19,8 @@
 # distutils: language = c++
 # distutils: extra_compile_args = -O3 -march=native -ffast-math
 
+from dataclasses import replace
+
 import numpy as np
 from tqdm.auto import tqdm
 
@@ -31,7 +33,7 @@ from ants.parameters cimport params
 
 from ants.datatypes import TemporalDiscretization, create_params
 from ants.quadrature import _check_reflection, _scatter_harmonics
-from ants.timed2d import _harmonic_arrays
+from ants.timed2d import _harmonic_arrays, _time_steps
 from ants.utils.pytools import (
     artificial_scatter_setup,
     artificial_scatter_source,
@@ -67,6 +69,13 @@ def time_dependent(materials_u, materials_c, sources, geometry, quadrature_u, \
     cdef int[:] fine_idx = hybrid_data.fine_idx
     cdef int[:] coarse_idx = hybrid_data.coarse_idx
     cdef double[:] factor = hybrid_data.factor
+
+    # Time step widths, only BDF1 and TR-BDF2 can change dt between steps
+    cdef double[:] time_steps = _time_steps(time_data)
+    if np.ptp(time_steps) > 0:
+        assert time_data.time_disc in (TemporalDiscretization.BDF1, \
+                    TemporalDiscretization.TR_BDF2), "Variable dt needs BDF1 or TR-BDF2"
+    time_data = replace(time_data, dt=time_steps[0])
 
     # Convert uncollided dictionary to type params
     params_u = create_params(materials_u, quadrature_u, geometry, solver, time_data)
@@ -134,7 +143,7 @@ def time_dependent(materials_u, materials_c, sources, geometry, quadrature_u, \
                     boundary_xu, boundary_yu, medium_map, delta_x, \
                     delta_y, angle_xu, angle_xc, angle_yu, angle_yc, angle_wu, \
                     angle_wc, fine_idx, coarse_idx, factor, P_source_u, P_weights_u, \
-                    P_source_c, P_weights_c, flux_file, info_u, info_c)
+                    P_source_c, P_weights_c, time_steps, flux_file, info_u, info_c)
     elif params_u.time_disc == TemporalDiscretization.CN:
         parameters._check_cn_timed2d(info_u, initial_flux_x.shape[0], \
                     initial_flux_y.shape[1], external_u.steps, boundary_xu.steps, \
@@ -177,7 +186,7 @@ def time_dependent(materials_u, materials_c, sources, geometry, quadrature_u, \
                     external_u, boundary_xu, boundary_yu, medium_map, \
                     delta_x, delta_y, angle_xu, angle_xc, angle_yu, angle_yc, \
                     angle_wu, angle_wc, fine_idx, coarse_idx, factor, P_source_u, P_weights_u, \
-                    P_source_c, P_weights_c, flux_file, \
+                    P_source_c, P_weights_c, time_steps, flux_file, \
                     info_u, info_c, info_edge)
 
     return np.asarray(flux_final)
@@ -194,30 +203,21 @@ cdef double[:,:,:] backward_euler(double[:,:,:,:]& flux_last, \
         double[:]& angle_wu, double[:]& angle_wc, int[:]& fine_idx, \
         int[:]& coarse_idx, double[:]& factor, \
         double[:,:]& P_source_u, double[:,:]& P_weights_u, \
-        double[:,:]& P_source_c, double[:,:]& P_weights_c, object flux_file, \
-        params info_u, params info_c):
+        double[:,:]& P_source_c, double[:,:]& P_weights_c, double[:] time_steps, \
+        object flux_file, params info_u, params info_c):
 
     # Initialize time step
     cdef int step
 
-    # Create sigma_t + 1 / (v * dt) - Uncollided
+    # Create sigma_t + 1 / (v * dt), again each time dt changes
     xs_total_vu = tools.array_2d(info_u.materials, info_u.groups)
-    xs_total_vu[:,:] = xs_total_u[:,:]
-    tools._total_velocity(xs_total_vu, velocity_u, 1.0, info_u)
-
-    # Create sigma_t + 1 / (v * dt) - Collided
     xs_total_vc = tools.array_2d(info_c.materials, info_c.groups)
-    xs_total_vc[:,:] = xs_total_c[:,:]
-    tools._total_velocity(xs_total_vc, velocity_c, 1.0, info_c)
 
     # Artificial scattering (as-SN): sigma_as out-scattering applies to
     # both the uncollided and collided components; the lagged in-scatter
     # M_as . psi^{ell} is a known source and joins the uncollided q_star
     M_as = artificial_scatter_setup(angle_xu, angle_yu, angle_wu, \
                                     info_u.sigma_as, info_u.beta_as)
-    if M_as is not None:
-        np.asarray(xs_total_vu)[:] += info_u.sigma_as
-        np.asarray(xs_total_vc)[:] += info_u.sigma_as
 
     # Combine last time step and source term
     q_star = tools.array_4d(info_u.cells_x, info_u.cells_y, \
@@ -237,6 +237,17 @@ cdef double[:,:,:] backward_euler(double[:,:,:,:]& flux_last, \
 
     # Iterate over time steps
     for step in tqdm(range(info_u.steps), desc="BDF1*    ", ascii=True):
+        if (step == 0) or (time_steps[step] != time_steps[step - 1]):
+            info_u.dt = time_steps[step]
+            info_c.dt = time_steps[step]
+            xs_total_vu[:,:] = xs_total_u[:,:]
+            tools._total_velocity(xs_total_vu, velocity_u, 1.0, info_u)
+            xs_total_vc[:,:] = xs_total_c[:,:]
+            tools._total_velocity(xs_total_vc, velocity_c, 1.0, info_c)
+            if M_as is not None:
+                np.asarray(xs_total_vu)[:] += info_u.sigma_as
+                np.asarray(xs_total_vc)[:] += info_u.sigma_as
+
         # Boundary sources of the time step for all angles
         bcx_full = boundary_xu(step)
         bcy_full = boundary_yu(step)
@@ -677,8 +688,8 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, \
         double[:]& angle_yc, double[:]& angle_wu, double[:]& angle_wc, \
         int[:]& fine_idx, int[:]& coarse_idx, double[:]& factor, \
         double[:,:]& P_source_u, double[:,:]& P_weights_u, \
-        double[:,:]& P_source_c, double[:,:]& P_weights_c, object flux_file, \
-        params info_u, params info_c, params info_edge):
+        double[:,:]& P_source_c, double[:,:]& P_weights_c, double[:] time_steps, \
+        object flux_file, params info_u, params info_c, params info_edge):
 
     # Initialize time step
     cdef int step
@@ -686,25 +697,13 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, \
     # Initialize gamma
     cdef double gamma = 0.5
 
-    # Create sigma_t + 2 / (gamma * v * dt) - CN Step
+    # Create sigma_t + 2 / (gamma * v * dt) - CN Step and
+    # sigma_t + (2 - gamma) / ((1 - gamma) * v * dt) - BDF2 Step,
+    # again each time dt changes
     xs_total_vu_cn = tools.array_2d(info_u.materials, info_u.groups)
-    xs_total_vu_cn[:,:] = xs_total_u[:,:]
-    tools._total_velocity(xs_total_vu_cn, velocity_u, 2.0 / gamma, info_u)
-
     xs_total_vc_cn = tools.array_2d(info_c.materials, info_c.groups)
-    xs_total_vc_cn[:,:] = xs_total_c[:,:]
-    tools._total_velocity(xs_total_vc_cn, velocity_c, 2.0 / gamma, info_c)
-
-    # Create sigma_t + (2 - gamma) / ((1 - gamma) * v * dt) - BDF2 Step
     xs_total_vu_bdf2 = tools.array_2d(info_u.materials, info_u.groups)
-    xs_total_vu_bdf2[:,:] = xs_total_u[:,:]
-    tools._total_velocity(xs_total_vu_bdf2, velocity_u, \
-                            (2.0 - gamma) / (1.0 - gamma), info_u)
-
     xs_total_vc_bdf2 = tools.array_2d(info_c.materials, info_c.groups)
-    xs_total_vc_bdf2[:,:] = xs_total_c[:,:]
-    tools._total_velocity(xs_total_vc_bdf2, velocity_c, \
-                            (2.0 - gamma) / (1.0 - gamma), info_c)
 
     # Artificial scattering (as-SN): sigma_as out-scattering applies to
     # both components in both stages; the lagged in-scatter sources are
@@ -713,11 +712,6 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, \
     # implicit (factor 1).
     M_as = artificial_scatter_setup(angle_xu, angle_yu, angle_wu, \
                                     info_u.sigma_as, info_u.beta_as)
-    if M_as is not None:
-        np.asarray(xs_total_vu_cn)[:] += 2.0 * info_u.sigma_as
-        np.asarray(xs_total_vc_cn)[:] += 2.0 * info_u.sigma_as
-        np.asarray(xs_total_vu_bdf2)[:] += info_u.sigma_as
-        np.asarray(xs_total_vc_bdf2)[:] += info_u.sigma_as
 
     # Combine last time step and source term
     q_star = tools.array_4d(info_u.cells_x, info_u.cells_y, \
@@ -741,8 +735,25 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, \
 
     # Iterate over time steps
     for step in tqdm(range(info_u.steps), desc="TR-BDF2* ", ascii=True):
-
-
+        if (step == 0) or (time_steps[step] != time_steps[step - 1]):
+            info_u.dt = time_steps[step]
+            info_c.dt = time_steps[step]
+            info_edge.dt = time_steps[step]
+            xs_total_vu_cn[:,:] = xs_total_u[:,:]
+            tools._total_velocity(xs_total_vu_cn, velocity_u, 2.0 / gamma, info_u)
+            xs_total_vc_cn[:,:] = xs_total_c[:,:]
+            tools._total_velocity(xs_total_vc_cn, velocity_c, 2.0 / gamma, info_c)
+            xs_total_vu_bdf2[:,:] = xs_total_u[:,:]
+            tools._total_velocity(xs_total_vu_bdf2, velocity_u, \
+                                  (2.0 - gamma) / (1.0 - gamma), info_u)
+            xs_total_vc_bdf2[:,:] = xs_total_c[:,:]
+            tools._total_velocity(xs_total_vc_bdf2, velocity_c, \
+                                  (2.0 - gamma) / (1.0 - gamma), info_c)
+            if M_as is not None:
+                np.asarray(xs_total_vu_cn)[:] += 2.0 * info_u.sigma_as
+                np.asarray(xs_total_vc_cn)[:] += 2.0 * info_u.sigma_as
+                np.asarray(xs_total_vu_bdf2)[:] += info_u.sigma_as
+                np.asarray(xs_total_vc_bdf2)[:] += info_u.sigma_as
 
         # Boundary sources of the time step for all angles (Ell and Gamma steps)
         bcx_full = boundary_xu(step * 2)
