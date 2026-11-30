@@ -9,6 +9,9 @@
 #
 ########################################################################
 
+from importlib.resources import files as _res_files
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -18,6 +21,12 @@ from ants.datatypes import GeometryData, SolverData, SourceData, TimeDependentDa
 from ants.utils import hybrid as hytools
 
 KWARGS = {"tol_angular": 1e-12, "tol_energy": 1e-10, "max_iter_angular": 500}
+
+# Skipped when the unreleased sources/materials directory is absent
+_MATERIAL = _res_files("ants").joinpath("sources/materials/stainless-steel-440.npz")
+pytestmark = pytest.mark.skipif(
+    not Path(str(_MATERIAL)).is_file(), reason="Material sources not available"
+)
 
 
 def uranium_slab(dt, initial=0.0, time_disc=1):
