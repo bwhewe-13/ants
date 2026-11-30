@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-11-29)
 
 ### Added
 - Three-dimensional time-dependent problems with
@@ -14,8 +14,28 @@
   `ants.vhybrid3d.time_dependent`, with the same time discretizations,
   scattering, and inputs as the 2D hybrid methods. `hybrid3d` also has the
   BDF2 restart with `restart_bdf2`.
+- Adaptive variable hybrid method with
+  `ants.vhybrid1d.adaptive_time_dependent` and
+  `ants.vhybrid2d.adaptive_time_dependent`, using backward Euler and TR-BDF2.
+  The collided grid of each step is picked from a list of (groups, angles)
+  grids with an estimate of the hybrid error, and the grid, estimate, and
+  number of solves of each step are returned with the flux. The collided
+  cross sections can be weighted with the NJOY weight functions or the
+  collided flux of the last step (`weight`). The 2D method also takes a
+  tolerance for each step and can reuse the estimate between steps
+  (`refresh` and `drift`).
+- `ants.utils.hybrid.weight_function` for the NJOY GROUPR weight functions
+  (`iwt` 2, 3, and 4) over each energy group.
+- `TimeDependentData.dt` can be an array with the width of each step for
+  backward Euler and TR-BDF2 in `timed2d`, `hybrid2d`, and
+  `vhybrid2d.adaptive_time_dependent`.
+- `ants.spatial_sweep_2d.cell_updates()` returns the number of cell and
+  ordinate updates of the 2D sweeps since the last call, to compare the work
+  of the solvers.
 
 ### Changed
+- The 2D time source loops follow the memory order of the angular flux,
+  which makes the 2D time-dependent and hybrid solvers faster.
 - The GitHub workflows use the Node 24 versions of `actions/checkout`,
   `actions/setup-python`, `actions/upload-artifact`,
   `actions/download-artifact`, `actions/upload-pages-artifact`, and

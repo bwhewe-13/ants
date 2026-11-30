@@ -20,6 +20,15 @@ Time stepping is configured via a ``TimeDependentData`` object:
         time_disc=TemporalDiscretization.BDF1,  # optional; BDF1 is the default
     )
 
+In 2D, ``dt`` can also be an array with the width of each step, shape
+``(steps,)``, for backward Euler and TR-BDF2 in ``timed2d``, ``hybrid2d``, and
+``vhybrid2d.adaptive_time_dependent``. Small steps after a source turns on or
+off and larger steps after that resolve the fast transient for fewer steps::
+
+    # Steps from dt / 64 growing by 1.5 up to dt
+    widths = np.minimum(dt / 64 * 1.5 ** np.arange(steps), dt)
+    time_data = TimeDependentData(steps=steps, dt=widths)
+
 
 Time Integrators
 ----------------
@@ -136,7 +145,9 @@ cosine on that axis and the upper side the ones with a negative cosine, kept in
 the order of the quadrature.
 
 ``T`` is 1 for a source that is constant in time. Otherwise it depends on the
-time integrator, with ``edges_t = np.linspace(0, t_final, steps + 1)``:
+time integrator, with ``edges_t = np.linspace(0, t_final, steps + 1)``, or
+``edges_t = np.concatenate(([0.0], np.cumsum(dt)))`` for steps of different
+widths:
 
 .. list-table::
    :header-rows: 1
@@ -220,7 +231,9 @@ Available Time-Dependent Solvers
    * - ``ants.vhybrid3d``
      - 3D time-dependent with vectorized hybrid (per-step coarse resolution)
 
-All modules expose a single public function ``time_dependent()``.
+All modules expose a public function ``time_dependent()``. ``vhybrid1d`` and
+``vhybrid2d`` also have ``adaptive_time_dependent()``, which picks the coarse
+resolution of each step (see :doc:`../hybrid-method/adaptive`).
 
 
 Hybrid Methods for Acceleration

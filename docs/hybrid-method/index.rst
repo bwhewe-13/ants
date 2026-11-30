@@ -7,3 +7,4 @@ Collision-Based Hybrid Method
    one-dimensional.rst
    two-dimensional.rst
    three-dimensional.rst
+   adaptive.rst

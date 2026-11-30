@@ -24,24 +24,29 @@
 ## Updates for 0.4.0
 - [x] Add 3D time-dependent problems.
 - [x] Add 3D hybrid problems.
+- [x] Add the adaptive variable hybrid method (1D/2D).
+- [ ] Add polygon meshes (triangles and hexagons) for the 2D solvers.
+- [ ] Extend the SC and TR-BDF2 steady state fixes to the 3D solvers.
 - [ ] Add 3D criticality and nearby problems.
 - [ ] Limit the memory footprint of the 3D solvers.
-- [ ] Add adjoint equations (1D/2D/3D).
-- [ ] Add 2D/1D projections.
-- [ ] Add adaptive mesh refinement (AMR).
-- [ ] Add Neutron depletion calculations.
-- [ ] Add delay neutrons.
+
+
+## Updates for 0.5.0
 - [ ] Add neutron diffusion solve capability.
 - [ ] Add Coarse Mesh Finite Difference (CMFD) Acceleration.
+- [ ] Add Diffusion Synthetic Acceleration.
 - [ ] Optimize the DMD implementation.
 
 
 ## Future Updates
-- [ ] Add geometry support (gmsh, shapely, PyVista).
-- [ ] Add Diffusion Synthetic Acceleration.
+- [ ] Add delayed neutrons.
+- [ ] Add adjoint equations (1D/2D/3D).
+- [ ] Add 2D/1D projections.
+- [ ] Add neutron depletion calculations.
+- [ ] Add adaptive mesh refinement (AMR).
 - [ ] Add Generalized Minimal Residual (GMRES) Acceleration.
 - [ ] Add the Davidson method for the k-eigenvalue problem.
-- [ ] Add banded triangular meshes (2D).
+- [ ] Add geometry support (gmsh, shapely, PyVista).
 - [ ] Add r-z geometry.
 - [ ] Implement discontinuous Galerkin spatial discretization (1D/2D).
 - [x] Add Step Characteristic spatial discretization support for 2D.
