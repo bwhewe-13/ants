@@ -363,20 +363,14 @@ cdef void _time_source_star_bdf1(double[:,:,:,:]& flux, \
     cdef int ii, jj, nn, gg, nn_q, gg_q
     cdef int directions = info.angles * info.angles
 
-    # Zero out previous values
-    q_star[:,:,:,:] = 0.0
+    # Iterate over cells, angles, groups in memory order
+    for ii in range(info.cells_x):
+        for jj in range(info.cells_y):
+            for nn in range(directions):
+                nn_q = 0 if external.shape[2] == 1 else nn
 
-    # Iterate over cells, angles, groups
-    for nn in range(directions): #, nogil=True):
-        nn_q = 0 if external.shape[2] == 1 else nn
-
-        for gg in range(info.groups):
-            gg_q = 0 if external.shape[3] == 1 else gg
-
-            for jj in range(info.cells_y):
-                for ii in range(info.cells_x):
-                    # loc = gg + info.groups * (nn + info.angles * info.angles \
-                    #                         * (jj + ii * info.cells_y))
+                for gg in range(info.groups):
+                    gg_q = 0 if external.shape[3] == 1 else gg
                     q_star[ii,jj,nn,gg] = external[ii,jj,nn_q,gg_q] \
                                         + flux[ii,jj,nn,gg] \
                                         * 1 / (velocity[gg] * info.dt)
@@ -464,20 +458,14 @@ cdef void _time_source_star_bdf2(double[:,:,:,:]& flux_1, \
     cdef int ii, jj, nn, gg, nn_q, gg_q
     cdef int directions = info.angles * info.angles
 
-    # Zero out previous values
-    q_star[:,:,:,:] = 0.0
+    # Iterate over all cells, angles, and groups in memory order
+    for ii in range(info.cells_x):
+        for jj in range(info.cells_y):
+            for nn in range(directions):
+                nn_q = 0 if external.shape[2] == 1 else nn
 
-    # Iterate over all cells, angles, and groups
-    for nn in range(directions): #, nogil=True):
-        nn_q = 0 if external.shape[2] == 1 else nn
-
-        for gg in range(info.groups):
-            gg_q = 0 if external.shape[3] == 1 else gg
-
-            for ii in range(info.cells_x):
-                for jj in range(info.cells_y):
-                    # loc = gg + info.groups * (nn + info.angles * info.angles \
-                    #     * (jj + ii * info.cells_y))
+                for gg in range(info.groups):
+                    gg_q = 0 if external.shape[3] == 1 else gg
                     q_star[ii,jj,nn,gg] = external[ii,jj,nn_q,gg_q] \
                             + flux_1[ii,jj,nn,gg] * 2 / (velocity[gg] * info.dt) \
                             - flux_2[ii,jj,nn,gg] * 1 / (2 * velocity[gg] * info.dt)
@@ -528,21 +516,14 @@ cdef void _time_source_star_tr_bdf2(double[:,:,:,:]& psi_x, \
     # Initialize angular flux center
     cdef double psi
 
-    # Zero out previous values
-    q_star[:,:,:,:] = 0.0
+    # Iterate over all cells, angles, and groups in memory order
+    for ii in range(info.cells_x):
+        for jj in range(info.cells_y):
+            for nn in range(directions):
+                nn_q = 0 if external.shape[2] == 1 else nn
 
-    # Iterate over all cells, angles, and groups
-    for nn in range(directions): #, nogil=True):
-        nn_q = 0 if external.shape[2] == 1 else nn
-
-        for gg in range(info.groups):
-            gg_q = 0 if external.shape[3] == 1 else gg
-
-            for ii in range(info.cells_x):
-                for jj in range(info.cells_y):
-                    # loc = gg + info.groups * (nn + info.angles * info.angles \
-                    #         * (jj + ii * info.cells_y))
-
+                for gg in range(info.groups):
+                    gg_q = 0 if external.shape[3] == 1 else gg
                     psi = 0.25 * (psi_x[ii,jj,nn,gg] + psi_x[ii+1,jj,nn,gg] \
                                + psi_y[ii,jj,nn,gg] + psi_y[ii,jj+1,nn,gg])
 
@@ -565,17 +546,16 @@ cdef void _time_source_star_tr_bdf2_mem(double[:,:,:,:]& psi_x, double[:,:,:,:]&
     # Initialize angular flux center
     cdef double psi
 
-    # Iterate over all cells, angles, and groups
-    for nn in range(directions): #, nogil=True):
-        nn_q = 0 if external.shape[2] == 1 else nn
+    # Iterate over all cells, angles, and groups in memory order
+    for ii in range(info.cells_x):
+        for jj in range(info.cells_y):
+            for nn in range(directions):
+                nn_q = 0 if external.shape[2] == 1 else nn
 
-        for gg in range(info.groups):
-            gg_q = 0 if external.shape[3] == 1 else gg
-            gamma_vel_01 = 1 / (gamma * (1 - gamma) * velocity[gg] * info.dt)
-            gamma_vel_02 = (1 - gamma) / (gamma * velocity[gg] * info.dt)
-
-            for ii in range(info.cells_x):
-                for jj in range(info.cells_y):
+                for gg in range(info.groups):
+                    gg_q = 0 if external.shape[3] == 1 else gg
+                    gamma_vel_01 = 1 / (gamma * (1 - gamma) * velocity[gg] * info.dt)
+                    gamma_vel_02 = (1 - gamma) / (gamma * velocity[gg] * info.dt)
                     psi = 0.25 * (psi_x[ii,jj,nn,gg] + psi_x[ii+1,jj,nn,gg] \
                                + psi_y[ii,jj,nn,gg] + psi_y[ii,jj+1,nn,gg])
 

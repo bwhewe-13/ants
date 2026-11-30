@@ -25,6 +25,19 @@ from ants cimport cytools_2d as tools
 from ants.cytools_shared cimport step_characteristic_weight
 from ants.parameters cimport params
 
+
+# One group cell and ordinate updates of the sweeps, to compare the work
+# of the solvers. The count can be off when the groups are parallel
+cdef long long sweep_count = 0
+
+
+def cell_updates():
+    # Return the cell and ordinate updates since the last call
+    global sweep_count
+    cdef long long count = sweep_count
+    sweep_count = 0
+    return count
+
 ########################################################################
 # Iterative Sweep - Square Geometry
 #
@@ -86,6 +99,7 @@ cdef void square_ordinates(double[:,:]& flux, double[:,:]& flux_old, \
         double[:,:,:]& reflected_y, double[:,:,:]& reflected_x, \
         double[:,:]& known_y_work, double[:,:]& known_x_work) noexcept nogil:
 
+    global sweep_count
     cdef int nn, ii, jj, qq, bcx, bcy, tid
     cdef int N2 = info.angles * info.angles
 
@@ -148,6 +162,7 @@ cdef void square_ordinates(double[:,:]& flux, double[:,:]& flux_old, \
         change = tools.angle_convergence(flux, flux_old, info)
         converged = (change < info.tol_angular) or (count >= info.max_iter_angular)
         count += 1
+        sweep_count += <long long> N2 * info.cells_x * info.cells_y
         flux_old[:, :] = flux[:, :]
 
 
@@ -386,6 +401,8 @@ cdef void _known_square(double[:,:,:]& flux, double[:]& xs_total, \
         double[:]& angle_x, double[:]& angle_y, double[:]& angle_w, \
         params info):
 
+    global sweep_count
+
     # Initialize indices etc
     cdef int nn, qq, bcx, bcy
 
@@ -430,6 +447,9 @@ cdef void _known_square(double[:,:,:]& flux, double[:]& xs_total, \
         tools.update_reflector(known_x, reflected_x, angle_x, known_y, \
                                reflected_y, angle_y, nn, info)
 
+    sweep_count += <long long> info.angles * info.angles \
+                   * info.cells_x * info.cells_y
+
 
 cdef void _known_interface_sweep(double[:,:,:]& flux_edge_x, \
         double[:,:,:]& flux_edge_y, double[:]& xs_total, \
@@ -437,6 +457,8 @@ cdef void _known_interface_sweep(double[:,:,:]& flux_edge_x, \
         double[:,:,:]& boundary_y, int[:,:]& medium_map, \
         double[:]& delta_x, double[:]& delta_y, double[:]& angle_x, \
         double[:]& angle_y, double[:]& angle_w, params info):
+
+    global sweep_count
 
     # Initialize indices etc
     cdef int nn, qq, bcx, bcy
@@ -478,6 +500,9 @@ cdef void _known_interface_sweep(double[:,:,:]& flux_edge_x, \
         # Save known_x, known_y into reflected
         tools.update_reflector(known_x, reflected_x, angle_x, known_y, \
                                reflected_y, angle_y, nn, info)
+
+    sweep_count += <long long> info.angles * info.angles \
+                   * info.cells_x * info.cells_y
 
 
 cdef void interface_sweep(double[:,:]& flux_edge_x, double[:,:]& flux_edge_y, \
@@ -781,6 +806,7 @@ cdef void square_ordinates_aniso(double[:,:,:]& flux, \
         double[:,:,:]& reflected_x, double[:,:]& known_y_work, \
         double[:,:]& known_x_work) noexcept nogil:
 
+    global sweep_count
     cdef int nn, ii, jj, kk, qq, bcx, bcy, tid
     cdef int N2 = info.angles * info.angles
 
@@ -837,4 +863,5 @@ cdef void square_ordinates_aniso(double[:,:,:]& flux, \
         change = tools.angle_convergence(flux[:,:,0], flux_old[:,:,0], info)
         converged = (change < info.tol_angular) or (count >= info.max_iter_angular)
         count += 1
+        sweep_count += <long long> N2 * info.cells_x * info.cells_y
         flux_old[:,:,:] = flux[:,:,:]
