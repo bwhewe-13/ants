@@ -19,6 +19,8 @@
 # distutils: language = c++
 # distutils: extra_compile_args = -O3 -march=native -ffast-math
 
+from dataclasses import replace
+
 import numpy as np
 from tqdm.auto import tqdm
 
@@ -51,6 +53,15 @@ def _harmonic_arrays(materials, quadrature):
     return harmonic_data(quadrature, n_legendre)
 
 
+def _time_steps(time_data):
+    # Width of each time step from one width or an array of widths
+    time_steps = np.asarray(time_data.dt, dtype=np.float64)
+    if time_steps.ndim == 0:
+        return np.full((time_data.steps,), float(time_steps))
+    assert time_steps.shape == (time_data.steps,), "Need one dt for each step"
+    return time_steps.copy()
+
+
 def time_dependent(materials, sources, geometry, quadrature, solver, time_data):
     # Unpack Python DataTypes to Cython memoryviews
     cdef double[:,:] xs_total = materials.total
@@ -64,8 +75,15 @@ def time_dependent(materials, sources, geometry, quadrature, solver, time_data):
     cdef double[:] angle_y = quadrature.angle_y
     cdef double[:] angle_w = quadrature.angle_w
 
+    # Time step widths, only BDF1 and TR-BDF2 can change dt between steps
+    cdef double[:] time_steps = _time_steps(time_data)
+    if np.ptp(time_steps) > 0:
+        assert time_data.time_disc in (TemporalDiscretization.BDF1, \
+                    TemporalDiscretization.TR_BDF2), "Variable dt needs BDF1 or TR-BDF2"
+
     # Covert dictionary to type params
-    params = create_params(materials, quadrature, geometry, solver, time_data)
+    params = create_params(materials, quadrature, geometry, solver, \
+                           replace(time_data, dt=time_steps[0]))
     info = parameters._to_params(params)
     # The angular flux is found with one sweep of each ordinate
     _check_reflection(quadrature, geometry, True)
@@ -114,7 +132,7 @@ def time_dependent(materials, sources, geometry, quadrature, solver, time_data):
         flux_final = backward_euler(initial_flux.copy(), xs_total, xs_matrix, velocity, \
                     external, boundary_x, boundary_y, medium_map, \
                     delta_x, delta_y, angle_x, angle_y, angle_w, P_source, \
-                    P_weights, flux_file, info)
+                    P_weights, time_steps, flux_file, info)
 
     elif params.time_disc == TemporalDiscretization.CN:
         parameters._check_cn_timed2d(info, initial_flux_x.shape[0], \
@@ -152,8 +170,8 @@ def time_dependent(materials, sources, geometry, quadrature, solver, time_data):
         flux_final = tr_bdf2(initial_flux_x.copy(), initial_flux_y.copy(), xs_total, \
                         xs_matrix, velocity, external, boundary_x, \
                         boundary_y, medium_map, delta_x, delta_y, angle_x, \
-                        angle_y, angle_w, P_source, P_weights, flux_file, info, \
-                        info_edge)
+                        angle_y, angle_w, P_source, P_weights, time_steps, \
+                        flux_file, info, info_edge)
 
     return np.asarray(flux_final)
 
@@ -164,23 +182,19 @@ cdef double[:,:,:] backward_euler(double[:,:,:,:]& flux_last, \
         object boundary_x, object boundary_y, \
         int[:,:]& medium_map, double[:]& delta_x, double[:]& delta_y, \
         double[:]& angle_x, double[:]& angle_y, double[:]& angle_w, \
-        double[:,:]& P_source, double[:,:]& P_weights, object flux_file, \
-        params info):
+        double[:,:]& P_source, double[:,:]& P_weights, double[:] time_steps, \
+        object flux_file, params info):
 
     # Initialize time step
     cdef int step
-
-    # Create sigma_t + 1 / (v * dt)
-    xs_total_v = tools.array_2d(info.materials, info.groups)
-    xs_total_v[:,:] = xs_total[:,:]
-    tools._total_velocity(xs_total_v, velocity, 1.0, info)
 
     # Artificial scattering (as-SN): sigma_as out-scattering on the LHS,
     # lagged in-scatter source M_as . psi^{ell} added to q_star below
     M_as = artificial_scatter_setup(angle_x, angle_y, angle_w, \
                                     info.sigma_as, info.beta_as)
-    if M_as is not None:
-        np.asarray(xs_total_v)[:] += info.sigma_as
+
+    # Create sigma_t + 1 / (v * dt), again each time dt changes
+    xs_total_v = tools.array_2d(info.materials, info.groups)
 
     # Combine last time step and source term
     q_star = tools.array_4d(info.cells_x, info.cells_y, \
@@ -193,6 +207,13 @@ cdef double[:,:,:] backward_euler(double[:,:,:,:]& flux_last, \
 
     # Iterate over time steps
     for step in tqdm(range(info.steps), desc="BDF1    ", ascii=True):
+        if (step == 0) or (time_steps[step] != time_steps[step - 1]):
+            info.dt = time_steps[step]
+            xs_total_v[:,:] = xs_total[:,:]
+            tools._total_velocity(xs_total_v, velocity, 1.0, info)
+            if M_as is not None:
+                np.asarray(xs_total_v)[:] += info.sigma_as
+
         # Boundary sources of the time step for all angles
         bc_x_full = boundary_x(step)
         bc_y_full = boundary_y(step)
@@ -693,8 +714,8 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, double[:,:,:,:]& flux_el
         object boundary_y, int[:,:]& medium_map, \
         double[:]& delta_x, double[:]& delta_y, double[:]& angle_x, \
         double[:]& angle_y, double[:]& angle_w, double[:,:]& P_source, \
-        double[:,:]& P_weights, object flux_file, params info, \
-        params info_edge):
+        double[:,:]& P_weights, double[:] time_steps, object flux_file, \
+        params info, params info_edge):
 
     # Initialize time step
     cdef int step
@@ -702,26 +723,18 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, double[:,:,:,:]& flux_el
     # Initialize gamma
     cdef double gamma = 0.5 # 2 - sqrt(2)
 
-    # Create sigma_t + 2 / (gamma * v * dt) - CN Step
-    xs_total_v_cn = tools.array_2d(info.materials, info.groups)
-    xs_total_v_cn[:,:] = xs_total[:,:]
-    tools._total_velocity(xs_total_v_cn, velocity, 2.0 / gamma, info)
-
-    # Create sigma_t + (2 - gamma) / ((1 - gamma) * v * dt) - BDF2 Step
-    xs_total_v_bdf2 = tools.array_2d(info.materials, info.groups)
-    xs_total_v_bdf2[:,:] = xs_total[:,:]
-    tools._total_velocity(xs_total_v_bdf2, velocity, \
-                          (2.0 - gamma) / (1.0 - gamma), info)
-
     # Artificial scattering (as-SN): sigma_as out-scattering on the LHS
     # of both stages, lagged in-scatter sources added to q_star below.
     # The CN stage uses the doubled operator convention (factor 2); the
     # BDF2 stage is fully implicit (factor 1).
     M_as = artificial_scatter_setup(angle_x, angle_y, angle_w, \
                                     info.sigma_as, info.beta_as)
-    if M_as is not None:
-        np.asarray(xs_total_v_cn)[:] += 2.0 * info.sigma_as
-        np.asarray(xs_total_v_bdf2)[:] += info.sigma_as
+
+    # Create sigma_t + 2 / (gamma * v * dt) - CN Step and
+    # sigma_t + (2 - gamma) / ((1 - gamma) * v * dt) - BDF2 Step,
+    # again each time dt changes
+    xs_total_v_cn = tools.array_2d(info.materials, info.groups)
+    xs_total_v_bdf2 = tools.array_2d(info.materials, info.groups)
 
     # Combine last time step and source term
     q_star = tools.array_4d(info.cells_x, info.cells_y, \
@@ -739,8 +752,17 @@ cdef double[:,:,:] tr_bdf2(double[:,:,:,:]& flux_ell_x, double[:,:,:,:]& flux_el
 
     # Iterate over time steps
     for step in tqdm(range(info.steps), desc="TR-BDF2 ", ascii=True):
-
-
+        if (step == 0) or (time_steps[step] != time_steps[step - 1]):
+            info.dt = time_steps[step]
+            info_edge.dt = time_steps[step]
+            xs_total_v_cn[:,:] = xs_total[:,:]
+            tools._total_velocity(xs_total_v_cn, velocity, 2.0 / gamma, info)
+            xs_total_v_bdf2[:,:] = xs_total[:,:]
+            tools._total_velocity(xs_total_v_bdf2, velocity, \
+                                  (2.0 - gamma) / (1.0 - gamma), info)
+            if M_as is not None:
+                np.asarray(xs_total_v_cn)[:] += 2.0 * info.sigma_as
+                np.asarray(xs_total_v_bdf2)[:] += info.sigma_as
 
         # Boundary sources of the time step for all angles
         bc_x_full = boundary_x(step * 2)

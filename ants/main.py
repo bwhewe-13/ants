@@ -455,9 +455,7 @@ def weight_matrix2d(edges_x, edges_y, materials, N_particles=100_000, **kwargs):
     """
     # Assert at least one shape
     assert (
-        ("triangles" in kwargs.keys())
-        or ("rectangles" in kwargs.keys())
-        or ("circles" in kwargs.keys())
+        ("triangles" in kwargs) or ("rectangles" in kwargs) or ("circles" in kwargs)
     ), "Need at least one shape"
     # Create uniform samples
     samples = np.random.uniform(
@@ -465,27 +463,27 @@ def weight_matrix2d(edges_x, edges_y, materials, N_particles=100_000, **kwargs):
     )
     # Create weight matrix (ii x jj x materials)
     weight_matrix = np.zeros((edges_x.shape[0] - 1, edges_y.shape[0] - 1, materials))
-    tally = np.zeros((materials))
+    tally = np.zeros((materials,))
     # Iterate over samples
     for x, y in zip(samples[:, 0], samples[:, 1]):
         idx_x = np.digitize(x, edges_x) - 1
         idx_y = np.digitize(y, edges_y) - 1
         tally *= 0.0
         # Check different shapes
-        if "triangles" in kwargs.keys() and np.sum(tally) == 0.0:
+        if "triangles" in kwargs and np.sum(tally) == 0.0:
             _inside_triangle(kwargs["triangles"], x, y, tally, kwargs["triangle_index"])
-        if "rectangles" in kwargs.keys() and np.sum(tally) == 0.0:
+        if "rectangles" in kwargs and np.sum(tally) == 0.0:
             _inside_rectangle(
                 kwargs["rectangles"], x, y, tally, kwargs["rectangle_index"]
             )
-        if "circles" in kwargs.keys() and np.sum(tally) == 0.0:
+        if "circles" in kwargs and np.sum(tally) == 0.0:
             _inside_circle(kwargs["circles"], x, y, tally, kwargs["circle_index"])
         tally[tally > 0.0] = 1.0
         if np.sum(tally) == 0:
             tally[-1] = 1
         weight_matrix[idx_x, idx_y] += tally
     # Make sure symmetric circles
-    if "circles" in kwargs.keys():
+    if "circles" in kwargs:
         weight_matrix = _quarter_symmetry(
             weight_matrix, kwargs["circles"], edges_x, edges_y
         )
@@ -551,8 +549,8 @@ def _inside_circle(circles, x, y, tally, index):
     # Create checker for each rectangle
     for ii, [(x1, y1), (r1, r2)] in enumerate(circles):
         radius = np.sqrt((x - x1) ** 2 + (y - y1) ** 2)
-        tally[index[ii]] = (r1 <= radius) and (radius <= r2)
-        if (r1 <= radius) and (radius <= r2):
+        tally[index[ii]] = r1 <= radius <= r2
+        if r1 <= radius <= r2:
             break
 
 
@@ -560,31 +558,31 @@ def _quarter_symmetry(weight_matrix, circles, edges_x, edges_y):
     # Ensure symmetrical
     symmetrical_weight_matrix = np.zeros(weight_matrix.shape)
     # Get center (x1, y1) and radius (r2) of last circle
-    [(x1, y1), (r1, r2)] = circles[-1]
+    [(x1, y1), (_, r2)] = circles[-1]
 
     # (+x, +y)
-    idx_x1 = np.argwhere((edges_x >= x1) & (edges_x < x1 + r2)).flatten()
-    idx_y1 = np.argwhere((edges_y >= y1) & (edges_y < y1 + r2)).flatten()
+    idx_x1 = np.argwhere((x1 <= edges_x) & (edges_x < x1 + r2)).flatten()
+    idx_y1 = np.argwhere((y1 <= edges_y) & (edges_y < y1 + r2)).flatten()
     quarter = 0.25 * weight_matrix[idx_x1][:, idx_y1].copy()
     idx_x1, idx_y1 = np.meshgrid(idx_x1, idx_y1, indexing="ij")
 
     # (-x, +y)
-    idx_x2 = np.argwhere((edges_x < x1) & (edges_x >= x1 - r2)).flatten()
-    idx_y2 = np.argwhere((edges_y >= y1) & (edges_y < y1 + r2)).flatten()
+    idx_x2 = np.argwhere((x1 - r2 <= edges_x) & (edges_x < x1)).flatten()
+    idx_y2 = np.argwhere((y1 <= edges_y) & (edges_y < y1 + r2)).flatten()
 
     quarter += 0.25 * weight_matrix[idx_x2][:, idx_y2][::-1].copy()
     idx_x2, idx_y2 = np.meshgrid(idx_x2, idx_y2, indexing="ij")
 
     # (-x, -y)
-    idx_x3 = np.argwhere((edges_x < x1) & (edges_x >= x1 - r2)).flatten()
-    idx_y3 = np.argwhere((edges_y < y1) & (edges_y >= y1 - r2)).flatten()
+    idx_x3 = np.argwhere((x1 - r2 <= edges_x) & (edges_x < x1)).flatten()
+    idx_y3 = np.argwhere((y1 - r2 <= edges_y) & (edges_y < y1)).flatten()
 
     quarter += 0.25 * weight_matrix[idx_x3][:, idx_y3][::-1, ::-1].copy()
     idx_x3, idx_y3 = np.meshgrid(idx_x3, idx_y3, indexing="ij")
 
     # (+x, -y)
-    idx_x4 = np.argwhere((edges_x >= x1) & (edges_x < x1 + r2)).flatten()
-    idx_y4 = np.argwhere((edges_y < y1) & (edges_y >= y1 - r2)).flatten()
+    idx_x4 = np.argwhere((x1 <= edges_x) & (edges_x < x1 + r2)).flatten()
+    idx_y4 = np.argwhere((y1 - r2 <= edges_y) & (edges_y < y1)).flatten()
 
     quarter += 0.25 * weight_matrix[idx_x4][:, idx_y4][:, ::-1].copy()
     idx_x4, idx_y4 = np.meshgrid(idx_x4, idx_y4, indexing="ij")

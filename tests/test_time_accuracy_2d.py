@@ -344,6 +344,49 @@ def test_tr_bdf2_02():
         assert 2 - accuracy < atol, "Accuracy: " + str(accuracy)
 
 
+@pytest.mark.slab2d
+@pytest.mark.parametrize(("temporal", "order"), [(1, 1), (4, 2)])
+def test_variable_time_steps(temporal, order):
+    # Time steps that grow over the problem keep the order of accuracy
+    cells_x = 100
+    angles = 4
+    T = 200.0
+
+    error_x = []
+    error_y = []
+
+    for steps in [30, 60, 120]:
+        edges_t = T * np.linspace(0, 1, steps + 1) ** 2
+        dt = np.diff(edges_t)
+
+        mat_data, sources, geometry, quadrature, solver, time_data = (
+            problems2d.manufactured_td_01(
+                cells_x, angles, edges_t, dt, temporal=temporal
+            )
+        )
+        approx = timed2d.time_dependent(
+            mat_data, sources, geometry, quadrature, solver, time_data
+        )
+
+        edges_x = np.concatenate(([0.0], np.cumsum(geometry.delta_x)))
+        centers_x = 0.5 * (edges_x[1:] + edges_x[:-1])
+        edges_y = np.concatenate(([0.0], np.cumsum(geometry.delta_y)))
+        centers_y = 0.5 * (edges_y[1:] + edges_y[:-1])
+        exact = mms.solution_td_01(
+            centers_x, centers_y, quadrature.angle_x, quadrature.angle_y, edges_t[1:]
+        )
+        exact = np.sum(exact * quadrature.angle_w[None, None, None, :, None], axis=3)
+
+        error_y.append(np.linalg.norm(approx - exact[-1]))
+        error_x.append(dt.max())
+
+    atol = 5e-2
+    for ii in range(len(error_x) - 1):
+        ratio = error_x[ii] / error_x[ii + 1]
+        accuracy = tools.order_accuracy(error_y[ii], error_y[ii + 1], ratio)
+        assert order - accuracy < atol, "Accuracy: " + str(accuracy)
+
+
 @pytest.mark.smoke
 @pytest.mark.slab2d
 def test_quadrature_not_ordered():

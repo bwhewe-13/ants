@@ -9,6 +9,8 @@
 #
 ########################################################################
 
+import itertools
+
 import numpy as np
 
 from ants.datatypes import HybridData
@@ -75,7 +77,7 @@ def coarsen_external(external, edges_g, edges_gidx, weight=False):
     delta_coarse = np.diff(np.asarray(edges_g)[edges_gidx])
     # Condition vector with energy bin width
     fine = external * delta_fine[..., :] if weight else external.copy()
-    for gg, (gg1, gg2) in enumerate(zip(edges_gidx[:-1], edges_gidx[1:])):
+    for gg, (gg1, gg2) in enumerate(itertools.pairwise(edges_gidx)):
         coarse[..., gg] = np.sum(fine[..., gg1:gg2], axis=-1)
     # Coarsen
     if weight:
@@ -105,8 +107,7 @@ def _xs_vector_coarsen(vector, edges_g, edges_gidx):
     # Loop over all materials
     for mat in range(materials):
         coarse[mat] = [
-            np.sum(fine[mat, gg1:gg2])
-            for gg1, gg2 in zip(edges_gidx[:-1], edges_gidx[1:])
+            np.sum(fine[mat, gg1:gg2]) for gg1, gg2 in itertools.pairwise(edges_gidx)
         ]
     # Coarsen
     coarse /= delta_coarse[None, :]
@@ -145,9 +146,9 @@ def _xs_matrix_coarsen(matrix, edges_g, edges_gidx):
         coarse[mat] = [
             [
                 np.sum(fine[mat][aa1:aa2, bb1:bb2])
-                for bb1, bb2 in zip(edges_gidx[:-1], edges_gidx[1:])
+                for bb1, bb2 in itertools.pairwise(edges_gidx)
             ]
-            for aa1, aa2 in zip(edges_gidx[:-1], edges_gidx[1:])
+            for aa1, aa2 in itertools.pairwise(edges_gidx)
         ]
     # Coarsen
     coarse /= delta_coarse[None, :]
@@ -165,8 +166,8 @@ def coarsen_velocity(vector, edges_gidx):
     """
     groups_coarse = edges_gidx.shape[0] - 1
     # Create coarsened array
-    coarse = np.zeros((groups_coarse))
-    for gg, (gg1, gg2) in enumerate(zip(edges_gidx[:-1], edges_gidx[1:])):
+    coarse = np.zeros((groups_coarse,))
+    for gg, (gg1, gg2) in enumerate(itertools.pairwise(edges_gidx)):
         coarse[gg] = np.mean(vector[gg1:gg2])
     return coarse
 
@@ -232,7 +233,7 @@ def _collided_index(groups_fine, edges_gidx):
         coarse_idx (int [groups_fine]): Coarse group mapping
     """
     coarse_idx = np.zeros((groups_fine), dtype=np.int32)
-    splits = [slice(ii, jj) for ii, jj in zip(edges_gidx[:-1], edges_gidx[1:])]
+    splits = [slice(ii, jj) for ii, jj in itertools.pairwise(edges_gidx)]
     for count, split in enumerate(splits):
         coarse_idx[split] = count
     return coarse_idx
@@ -254,8 +255,8 @@ def _uncollided_index(groups_coarse, edges_gidx):
         fine_idx (int [groups_coarse + 1]): Location of edges between the
                             coarse and fine energy grids
     """
-    fine_idx = np.zeros((groups_coarse + 1), dtype=np.int32)
-    splits = [slice(ii, jj) for ii, jj in zip(edges_gidx[:-1], edges_gidx[1:])]
+    fine_idx = np.zeros((groups_coarse + 1,), dtype=np.int32)
+    splits = [slice(ii, jj) for ii, jj in itertools.pairwise(edges_gidx)]
     for count, split in enumerate(splits):
         fine_idx[count + 1] = split.stop
     return fine_idx
@@ -279,8 +280,54 @@ def _hybrid_factor(delta_fine, delta_coarse, edges_gidx, edges_g, edges_gidx_u):
                             bin width for specific location
     """
     factor = delta_fine.copy()
-    splits = [slice(ii, jj) for ii, jj in zip(edges_gidx[:-1], edges_gidx[1:])]
+    splits = [slice(ii, jj) for ii, jj in itertools.pairwise(edges_gidx)]
     for count, split in enumerate(splits):
         for ii in range(split.start, split.stop):
             factor[ii] /= delta_coarse[count]
     return factor
+
+
+########################################################################
+# Weight Functions for Collapsing Energy Groups
+########################################################################
+
+
+def weight_function(edges_g, kind="constant", eb=0.1, tb=0.0253, ec=820.3e3, tc=1.4e6):
+    """Integral of a weight function over each energy group, as in the
+    NJOY GROUPR iwt options
+    Arguments:
+        edges_g (float [groups + 1]): Energy group bounds (eV)
+        kind (str): "constant" (iwt=2), "1/E" (iwt=3), or "thermal-fission"
+                    (iwt=4, Maxwellian below eb, 1/E, fission above ec)
+        eb, tb (float): Thermal break and temperature (eV) for iwt=4
+        ec, tc (float): Fission break and temperature (eV) for iwt=4
+    Returns:
+        weight (float [groups]): Weight of each energy group
+    """
+    edges_g = np.asarray(edges_g, dtype=float)
+    lower = np.minimum(edges_g[:-1], edges_g[1:])
+    upper = np.maximum(edges_g[:-1], edges_g[1:])
+    if kind == "constant":
+        return upper - lower
+    if kind == "1/E":
+        return np.log(upper / np.maximum(lower, 1e-5))
+    if kind != "thermal-fission":
+        raise ValueError(f"Unknown weight function {kind}")
+
+    # Pieces are continuous at eb and ec
+    def shape(energy):
+        thermal = energy / tb**2 * np.exp(-energy / tb)
+        fission = np.sqrt(energy) * np.exp(-energy / tc)
+        thermal *= (1 / eb) / (eb / tb**2 * np.exp(-eb / tb))
+        fission *= (1 / ec) / (np.sqrt(ec) * np.exp(-ec / tc))
+        return np.where(
+            energy < eb, thermal, np.where(energy > ec, fission, 1 / energy)
+        )
+
+    # Gauss-Legendre in lethargy for each group
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    log_lo = np.log(np.maximum(lower, 1e-5))
+    log_hi = np.log(upper)
+    half = 0.5 * (log_hi - log_lo)
+    energy = np.exp(0.5 * (log_hi + log_lo)[:, None] + half[:, None] * nodes)
+    return np.sum(weights * shape(energy) * energy, axis=1) * half
