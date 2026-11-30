@@ -41,6 +41,10 @@ from ants.utils.sources import TimeSource
 # Collided is coarse grid (N' x G')
 # Scattering is carried as Legendre moments, see timed1d
 
+# TR-BDF2 gamma and the BDF2 stage constant of the adaptive method
+cdef double TR_GAMMA = 0.5
+cdef double TR_COEF = (2.0 - TR_GAMMA) / (1.0 - TR_GAMMA)
+
 def time_dependent(materials_u, groups_c, sources, geometry, quadrature_u, \
         angles_c, solver, time_data, edges_g):
     # Unpack Python DataTypes to Cython memoryviews
@@ -550,10 +554,11 @@ cdef double[:,:] tr_bdf2(int[:] groups_c, int[:] angles_c, \
 def adaptive_time_dependent(materials_u, sources, geometry, quadrature_u, \
         solver, time_data, edges_g, grids_c, tolerance, coarsen=0.1, sweeps=1, \
         weight=None, passes=1, resolves=0):
-    # Backward Euler with the collided grid of each step from grids_c
-    # (groups_c, angles_c), ordered coarse to fine
-    assert time_data.time_disc == TemporalDiscretization.BDF1, \
-        "Adaptive hybrid method uses backward Euler"
+    # Backward Euler or TR-BDF2 with the collided grid of each step from
+    # grids_c (groups_c, angles_c), ordered coarse to fine
+    assert time_data.time_disc in (TemporalDiscretization.BDF1, \
+        TemporalDiscretization.TR_BDF2), "Adaptive hybrid method uses " \
+        "backward Euler or TR-BDF2"
     grids_c = np.asarray(grids_c, dtype=np.int32)
 
     # Unpack Python DataTypes to Cython memoryviews
@@ -582,17 +587,16 @@ def adaptive_time_dependent(materials_u, sources, geometry, quadrature_u, \
                                  info_u.groups, info_u.moments)
     tools._xs_matrix_aniso(xs_matrix_u, xs_scatter_u, xs_fission_u, info_u)
 
-    # Collision rate weights and the bound on the scattering operator
-    removal = np.asarray(materials_u.total) + 1 / (np.asarray(velocity_u) \
-                                                   * time_data.dt)
-    norm_weight = removal[np.asarray(medium_map)] * np.asarray(delta_x)[:,None]
-    ratio = np.max(np.asarray(xs_matrix_u)[:,:,:,0].sum(axis=1) / removal)
-
     external_u = TimeSource(sources.external)
     boundary_xu = TimeSource(sources.boundary_x, quadrature_u.angle_x, \
                     (2, info_u.angles, info_u.groups), "boundary_x")
-    parameters._check_bdf_timed1d(info_u, initial_flux.shape[0], \
-            external_u.steps, boundary_xu.steps, xs_total_u.shape[0])
+    bdf1 = time_data.time_disc == TemporalDiscretization.BDF1
+    if bdf1:
+        parameters._check_bdf_timed1d(info_u, initial_flux.shape[0], \
+                external_u.steps, boundary_xu.steps, xs_total_u.shape[0])
+    else:
+        parameters._check_tr_bdf_timed1d(info_u, initial_flux.shape[0], \
+                external_u.steps, boundary_xu.steps, xs_total_u.shape[0])
 
     flux_file = None
     if time_data.save_to_file is not None:
@@ -604,12 +608,25 @@ def adaptive_time_dependent(materials_u, sources, geometry, quadrature_u, \
     levels = np.zeros((info_u.steps,), dtype=np.int32)
     estimates = np.zeros((info_u.steps,))
     tries = np.zeros((info_u.steps,), dtype=np.int32)
-    flux_final = adaptive_backward_euler(grids_c, initial_flux.copy(), \
-            xs_total_u, xs_matrix_u, velocity_u, external_u, boundary_xu, \
-            medium_map, delta_x, angle_xu, angle_wu, edges_g, P_source_u, \
-            P_weights_u, norm_weight, ratio, tolerance, coarsen, sweeps, \
-            _cell_weight(weight, edges_g, info_u), passes, resolves, levels, \
-            estimates, tries, flux_file, info_u, info_c)
+    if bdf1:
+        norm_weight, ratio = _norm_weight(np.asarray(materials_u.total) \
+                + 1 / (np.asarray(velocity_u) * time_data.dt), xs_matrix_u, \
+                medium_map, delta_x)
+        flux_final = adaptive_backward_euler(grids_c, initial_flux.copy(), \
+                xs_total_u, xs_matrix_u, velocity_u, external_u, boundary_xu, \
+                medium_map, delta_x, angle_xu, angle_wu, edges_g, P_source_u, \
+                P_weights_u, norm_weight, ratio, tolerance, coarsen, sweeps, \
+                _cell_weight(weight, edges_g, info_u), passes, resolves, levels, \
+                estimates, tries, flux_file, info_u, info_c)
+    else:
+        info_edge = parameters._to_params(params_u)
+        info_edge.flux_at_edges = 1
+        flux_final = adaptive_tr_bdf2(grids_c, initial_flux.copy(), xs_total_u, \
+                xs_matrix_u, velocity_u, external_u, boundary_xu, medium_map, \
+                delta_x, angle_xu, angle_wu, edges_g, P_source_u, P_weights_u, \
+                tolerance, coarsen, sweeps, _cell_weight(weight, edges_g, info_u), \
+                passes, resolves, levels, estimates, tries, flux_file, info_u, \
+                info_c, info_edge)
     return np.asarray(flux_final), levels, estimates, tries
 
 
@@ -717,13 +734,8 @@ cdef double[:,:] adaptive_backward_euler(int[:,:] grids_c, \
             if group_weight is not None:
                 coarse = np.repeat(np.arange(info_c.groups), \
                                    np.diff(np.asarray(edges_gidx_c)))
-                fraction = _group_fraction(static_weight, coarse, info_c.groups)
-                fraction = np.broadcast_to(fraction, (info_u.cells_x, info_u.groups))
-                if collided_weight is not None:
-                    fraction_c = _group_fraction(collided_weight, coarse, info_c.groups)
-                    found = (collided_weight @ (coarse[:,None] == np.arange( \
-                                info_c.groups)))[:,coarse] > 0.0
-                    fraction = np.where(found, fraction_c, fraction)
+                fraction = _cell_fraction(static_weight, collided_weight, \
+                                          coarse, info_u.cells_x, info_c.groups)
                 weighted_hybrid_method(flux_u, flux_c, flux_uncollided, \
                         fraction, coarse, xs_total_cells, xs_matrix_cells, \
                         xs_total_vu, xs_scatter_u, q_star, source_c, bc_full, \
@@ -801,6 +813,204 @@ cdef double[:,:] adaptive_backward_euler(int[:,:] grids_c, \
     return flux_out
 
 
+cdef double[:,:] adaptive_tr_bdf2(int[:,:] grids_c, double[:,:,:]& flux_ell, \
+        double[:,:]& xs_total_u, double[:,:,:,:]& xs_scatter_u, \
+        double[:]& velocity_u, object external_u, object boundary_xu, \
+        int[:]& medium_map, double[:]& delta_x, double[:]& angle_xu, \
+        double[:]& angle_wu, double[:]& edges_g, double[:,:]& P_source_u, \
+        double[:,:]& P_weights_u, double tolerance, double coarsen, int sweeps, \
+        object group_weight, int passes, int resolves, int[:] levels, \
+        double[:] estimates, int[:] tries, object flux_file, params info_u, \
+        params info_c, params info_edge):
+
+    # Initialize time step and grid level
+    cdef int step, stage, level = 0, wait = 1, hold = 0, redo, resolve
+    cdef int start, solved
+    cdef bint coarsened = False
+    cdef double estimate, previous, step_estimate
+    cdef double[:,:] xs_total_vu
+
+    # Create sigma_t + 2 / (gamma * v * dt) - CN Step and
+    # sigma_t + (2 - gamma) / ((1 - gamma) * v * dt) - BDF2 Step
+    constants = [2.0 / TR_GAMMA, TR_COEF]
+    xs_totals = []
+    norm_weights = []
+    ratios = []
+    for constant in constants:
+        xs_total_vu = tools.array_2d(info_u.materials, info_u.groups)
+        xs_total_vu[:,:] = xs_total_u[:,:]
+        tools._total_velocity(xs_total_vu, velocity_u, constant, info_u)
+        norm_weight, ratio = _norm_weight(xs_total_vu, xs_scatter_u, \
+                                          medium_map, delta_x)
+        xs_totals.append(xs_total_vu)
+        norm_weights.append(norm_weight)
+        ratios.append(ratio)
+
+    # Combine last time step and source term
+    q_star = tools.array_3d(info_u.cells_x, info_u.angles, info_u.groups)
+    flux_gamma = tools.array_3d(info_u.cells_x, info_u.angles, info_u.groups)
+    flux_next = tools.array_3d(info_u.cells_x, info_u.angles, info_u.groups)
+    flux_u = tools.array_3d(info_u.cells_x, info_u.groups, info_u.moments)
+    flux_edge = tools.array_3d(info_u.cells_x, info_u.groups, info_u.moments)
+    flux_out = tools.array_2d(info_u.cells_x, info_u.groups)
+    flux_uncollided = tools.array_2d(info_u.cells_x, info_u.groups)
+    boundary_xc = tools.array_3d(2, 1, 1)
+
+    # Weighted collapse with a material for each cell
+    collided_weight = None
+    if group_weight is not None:
+        cell_map = np.arange(info_u.cells_x, dtype=np.int32)
+        xs_total_cells = [np.asarray(xs)[np.asarray(medium_map)] for xs in xs_totals]
+        xs_matrix_cells = np.asarray(xs_scatter_u)[np.asarray(medium_map)]
+        static_weight = group_weight[0]
+
+    # Sweeps of the defect for the error estimate
+    source = tools.array_3d(info_u.cells_x, info_u.angles, info_u.groups)
+    zero_external = tools.array_3d(info_u.cells_x, 1, 1)
+    zero_boundary = tools.array_3d(2, info_u.angles, info_u.groups)
+
+    # Collided angles, sources, and group indices of each grid
+    collided = [None] * grids_c.shape[0]
+    stars = [None] * grids_c.shape[0]
+    resolve_wait = np.ones((grids_c.shape[0],), dtype=np.int32)
+    resolve_skip = np.zeros((grids_c.shape[0],), dtype=np.int32)
+
+    for step in tqdm(range(info_u.steps), desc="aTR-BDF2*", ascii=True):
+        start = level
+        step_estimate = 0.0
+
+        for stage in range(2):
+            xs_total_vu = xs_totals[stage]
+            bc_full = boundary_xu(step * 2 + stage)
+
+            # Extra passes for first step without collided flux
+            redo = 0
+            if (stage == 0) and (group_weight is not None) and group_weight[1] \
+                    and (collided_weight is None):
+                redo = passes
+
+            # Re-solves on this grid
+            resolve = 0
+            solved = level if redo > 0 else -1
+
+            while True:
+                info_c.groups = grids_c[level, 0]
+                info_c.angles = grids_c[level, 1]
+                if collided[level] is None:
+                    collided[level] = _collided_grid(velocity_u, info_u, info_c)
+                if stars[level] is None:
+                    stars[level] = [_stage_velocity(velocity_u, \
+                                    collided[level][6], constant, info_c) \
+                                    for constant in constants]
+                angle_xc, angle_wc, P_source_c, P_weights_c, source_c, flux_c, \
+                    edges_gidx_c, _ = collided[level]
+
+                # Update q_star for CN or BDF2 stage
+                if stage == 0:
+                    tools._angular_edge_to_moments(flux_ell, flux_u, P_weights_u, \
+                                                   info_u)
+                    tools._time_source_star_cn_aniso(flux_ell, flux_u, xs_total_u, \
+                            xs_scatter_u, velocity_u, q_star, external_u(step * 2), \
+                            external_u(step * 2 + 1), medium_map, delta_x, \
+                            angle_xu, P_source_u, 2.0 / TR_GAMMA, info_u)
+                else:
+                    tools._time_source_star_tr_bdf2(flux_ell, flux_gamma, q_star, \
+                            external_u(step * 2 + 2), velocity_u, TR_GAMMA, info_u)
+
+                if group_weight is not None:
+                    coarse = np.repeat(np.arange(info_c.groups), \
+                                       np.diff(np.asarray(edges_gidx_c)))
+                    fraction = _cell_fraction(static_weight, collided_weight, \
+                                              coarse, info_u.cells_x, info_c.groups)
+                    weighted_hybrid_method(flux_u, flux_c, flux_uncollided, \
+                            fraction, coarse, xs_total_cells[stage], \
+                            xs_matrix_cells, xs_total_vu, xs_scatter_u, q_star, \
+                            source_c, bc_full, boundary_xc, medium_map, cell_map, \
+                            delta_x, angle_xu, angle_xc, angle_wu, angle_wc, \
+                            edges_gidx_c, P_source_u, P_weights_u, P_source_c, \
+                            P_weights_c, info_u, info_c)
+                else:
+                    hybrid_method(flux_u, flux_c, xs_total_u, xs_total_vu, \
+                            xs_scatter_u, q_star, source_c, bc_full, boundary_xc, \
+                            medium_map, delta_x, angle_xu, angle_xc, angle_wu, \
+                            angle_wc, stars[level][stage], edges_g, edges_gidx_c, \
+                            P_source_u, P_weights_u, P_source_c, P_weights_c, \
+                            info_u, info_c)
+
+                # Angular flux of the cell centers for the estimate
+                mg._known_source_angular(flux_next, xs_total_vu, q_star, bc_full, \
+                            medium_map, delta_x, angle_xu, angle_wu, info_u)
+                tools._angular_to_scalar(flux_next, flux_out, angle_wu, info_u)
+                tries[step] += 1
+
+                if redo > 0:
+                    redo -= 1
+                    collided_weight = _collided_weight(flux_out, flux_uncollided, \
+                                        group_weight[1], medium_map, delta_x, info_u)
+                    continue
+
+                # flux_u is now phi_u + phi_c on the fine groups
+                estimate = _hybrid_estimate(flux_out, flux_u[:,:,0], sweeps, \
+                                xs_total_vu, xs_scatter_u[:,:,:,0], source, \
+                                zero_external, zero_boundary, medium_map, \
+                                delta_x, angle_xu, angle_wu, norm_weights[stage], \
+                                ratios[stage], info_u)
+                if estimate <= tolerance:
+                    if resolve > 0:
+                        resolve_wait[level] = 1
+                    break
+
+                # Re-solve with the new collided flux before the next grid
+                if (group_weight is not None) and group_weight[1] \
+                        and (resolve < resolves) \
+                        and ((resolve == 0) or (estimate < 0.5 * previous)) \
+                        and ((resolve > 0) or ((solved != level) \
+                                               and (resolve_skip[level] == 0))):
+                    solved = level
+                    resolve += 1
+                    previous = estimate
+                    collided_weight = _collided_weight(flux_out, flux_uncollided, \
+                                        group_weight[1], medium_map, delta_x, info_u)
+                    continue
+                if resolve > 0:
+                    resolve_skip[level] = resolve_wait[level]
+                    resolve_wait[level] *= 2
+                elif resolve_skip[level] > 0:
+                    resolve_skip[level] -= 1
+                if level == grids_c.shape[0] - 1:
+                    break
+                level += 1
+                resolve = 0
+
+            step_estimate = max(step_estimate, estimate)
+            if (group_weight is not None) and group_weight[1]:
+                collided_weight = _collided_weight(flux_out, flux_uncollided, \
+                                    group_weight[1], medium_map, delta_x, info_u)
+            if stage == 0:
+                flux_gamma[:,:,:] = flux_next[:,:,:]
+            else:
+                # Angular flux of the edges at ell + 1
+                mg._known_source_angular(flux_ell, xs_total_vu, q_star, bc_full, \
+                            medium_map, delta_x, angle_xu, angle_wu, info_edge)
+
+        tools._angular_edge_to_moments(flux_ell, flux_edge, P_weights_u, info_u)
+        levels[step] = level
+        estimates[step] = step_estimate
+        if flux_file is not None:
+            flux_file[step] = np.asarray(flux_edge[:,:,0])
+        if coarsened:
+            wait = 2 * wait if level > start else 1
+            hold = wait
+            coarsened = False
+        if hold > 0:
+            hold -= 1
+        elif (step_estimate < coarsen * tolerance) and (level > 0):
+            level -= 1
+            coarsened = True
+
+    return flux_edge[:,:,0]
+
+
 cdef void weighted_hybrid_method(double[:,:,:]& flux_u, double[:,:,:]& flux_c, \
         double[:,:]& flux_uncollided, object fraction, object coarse, \
         object xs_total_cells, object xs_matrix_cells, double[:,:]& xs_total_vu, \
@@ -839,6 +1049,34 @@ cdef void weighted_hybrid_method(double[:,:,:]& flux_u, double[:,:,:]& flux_c, \
     flux_total += np.asarray(flux_c)[:,coarse,:] * fraction[:,:,None]
     source = np.einsum("iogl,igl->iol", xs_matrix_cells, flux_total)
     np.asarray(q_star)[:,:,:] += np.einsum("ln,iol->ino", np.asarray(P_source_u), source)
+
+
+def _norm_weight(xs_total_v, xs_matrix, medium_map, delta_x):
+    # Collision rate weights and the bound on the scattering operator
+    removal = np.asarray(xs_total_v)
+    ratio = np.max(np.asarray(xs_matrix)[:,:,:,0].sum(axis=1) / removal)
+    return removal[np.asarray(medium_map)] * np.asarray(delta_x)[:,None], ratio
+
+
+def _stage_velocity(double[:] velocity_u, int[:] edges_gidx_c, double constant, \
+        params info_c):
+    # Collided velocity for each stage
+    star_coef_c = tools.array_1d(info_c.groups)
+    tools._vhybrid_velocity(star_coef_c, velocity_u, edges_gidx_c, constant, info_c)
+    return star_coef_c
+
+
+def _cell_fraction(static_weight, collided_weight, coarse, int cells_x, \
+        int groups_c):
+    # Fine group fractions of each cell, static weight where the collided
+    # flux of the coarse group is zero
+    fraction = np.broadcast_to(_group_fraction(static_weight, coarse, groups_c), \
+                               (cells_x, coarse.size))
+    if collided_weight is None:
+        return fraction
+    found = (collided_weight @ (coarse[:,None] == np.arange(groups_c)))[:,coarse] > 0.0
+    return np.where(found, _group_fraction(collided_weight, coarse, groups_c), \
+                    fraction)
 
 
 def _group_fraction(weight, coarse, groups_c):

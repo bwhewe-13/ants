@@ -20,8 +20,9 @@ from ants.utils import hybrid as hytools
 KWARGS = {"tol_angular": 1e-12, "tol_energy": 1e-10, "max_iter_angular": 500}
 
 
-def uranium_slab(dt, initial=0.0):
-    # Uranium slab in stainless steel with a DT boundary source
+def uranium_slab(dt, initial=0.0, time_disc=1):
+    # Uranium slab in stainless steel with a DT boundary source, TR-BDF2
+    # starts from the angular flux of the cell edges
     cells_x, angles, groups = 100, 8, 87
     edges_x = np.linspace(0, 10.0, cells_x + 1)
     edges_g, _ = ants.energy_grid(87, groups)
@@ -30,7 +31,7 @@ def uranium_slab(dt, initial=0.0):
     materials.velocity = ants.energy_velocity(groups, edges_g)
     spectrum = initial / np.sqrt(np.arange(1, groups + 1))
     sources = SourceData(
-        initial_flux=np.ones((cells_x, angles, groups)) * spectrum,
+        initial_flux=np.ones((cells_x + (time_disc == 4), angles, groups)) * spectrum,
         external=np.zeros((1, cells_x, 1, 1)),
         boundary_x=ants.boundary1d.deuterium_tritium(0, edges_g)[None],
     )
@@ -277,3 +278,157 @@ def test_resolves_backoff():
         assert np.all(levels == 1)
         tries.append(count)
     assert np.sum(tries[1] - tries[0]) == 2
+
+
+@pytest.mark.hybrid
+@pytest.mark.slab1d
+@pytest.mark.trbdf2
+@pytest.mark.parametrize("weight", [None, "flux", "flux-material"])
+def test_tr_bdf2_fine_grid(weight):
+    # Both stages on the fine collided grid are the timed1d solution
+    solver = SolverData(**KWARGS)
+    materials, sources, geometry, quadrature, edges_g = uranium_slab(1e-8, 1e2, 4)
+    time_data = TimeDependentData(steps=3, dt=1e-8, time_disc=4)
+    reference = timed1d.time_dependent(
+        materials, sources, geometry, quadrature, solver, time_data
+    )
+    flux, _, estimates, _ = vhybrid1d.adaptive_time_dependent(
+        materials,
+        sources,
+        geometry,
+        quadrature,
+        solver,
+        time_data,
+        edges_g,
+        [(87, 8)],
+        1e-6,
+        weight=weight,
+    )
+    assert np.allclose(flux, reference, rtol=1e-6, atol=1e-12)
+    assert np.all(estimates < 1e-8)
+
+
+@pytest.mark.hybrid
+@pytest.mark.slab1d
+@pytest.mark.trbdf2
+def test_tr_bdf2_variable_hybrid():
+    # One grid with the group width weight is the variable hybrid method
+    solver = SolverData(**KWARGS)
+    materials, sources, geometry, quadrature, edges_g = uranium_slab(1e-8, 1e2, 4)
+    time_data = TimeDependentData(steps=3, dt=1e-8, time_disc=4)
+    reference = vhybrid1d.time_dependent(
+        materials,
+        np.array([22] * 3, dtype=np.int32),
+        sources,
+        geometry,
+        quadrature,
+        np.array([4] * 3, dtype=np.int32),
+        solver,
+        time_data,
+        edges_g,
+    )
+    flux, levels, _, tries = vhybrid1d.adaptive_time_dependent(
+        materials,
+        sources,
+        geometry,
+        quadrature,
+        solver,
+        time_data,
+        edges_g,
+        [(22, 4)],
+        1.0,
+    )
+    assert np.allclose(flux, reference, rtol=1e-10, atol=1e-14)
+    # One solve for each stage
+    assert np.all(levels == 0) and np.all(tries == 2)
+
+
+@pytest.mark.hybrid
+@pytest.mark.slab1d
+@pytest.mark.trbdf2
+@pytest.mark.parametrize(("groups_c", "angles_c"), [(11, 2), (87, 2), (11, 8)])
+def test_tr_bdf2_estimate(groups_c, angles_c):
+    # The estimate of one step is close to the error from timed1d. With no
+    # initial flux the CN stage error carried into the BDF2 stage is small
+    solver = SolverData(**KWARGS)
+    dt = 1e-8
+    materials, sources, geometry, quadrature, edges_g = uranium_slab(dt, 0.0, 4)
+    time_data = TimeDependentData(steps=1, dt=dt, time_disc=4)
+    reference = timed1d.time_dependent(
+        materials, sources, geometry, quadrature, solver, time_data
+    )
+    flux, _, estimates, _ = vhybrid1d.adaptive_time_dependent(
+        materials,
+        sources,
+        geometry,
+        quadrature,
+        solver,
+        time_data,
+        edges_g,
+        [(groups_c, angles_c)],
+        1.0,
+        sweeps=4,
+    )
+    removal = materials.total + 1 / (materials.velocity * dt)
+    weight = removal[geometry.medium_map] * geometry.delta_x[:, None]
+    error = np.sum(weight * np.fabs(flux - reference))
+    error /= np.sum(weight * np.fabs(reference))
+    assert 0.5 < estimates[0] / error < 2.0
+
+
+@pytest.mark.hybrid
+@pytest.mark.slab1d
+@pytest.mark.trbdf2
+def test_tr_bdf2_grid_levels():
+    # Loose tolerance uses the coarsest grid, tight uses the finest
+    solver = SolverData(**KWARGS)
+    materials, sources, geometry, quadrature, edges_g = uranium_slab(1e-8, 0.0, 4)
+    time_data = TimeDependentData(steps=4, dt=1e-8, time_disc=4)
+    grids = [(11, 2), (43, 4), (87, 8)]
+    _, levels, _, _ = vhybrid1d.adaptive_time_dependent(
+        materials, sources, geometry, quadrature, solver, time_data, edges_g, grids, 1.0
+    )
+    assert np.all(levels == 0)
+    _, levels, _, tries = vhybrid1d.adaptive_time_dependent(
+        materials,
+        sources,
+        geometry,
+        quadrature,
+        solver,
+        time_data,
+        edges_g,
+        grids,
+        1e-6,
+    )
+    # The second stage starts on the grid of the first
+    assert np.all(levels == 2) and tries[0] == 4
+
+
+@pytest.mark.hybrid
+@pytest.mark.slab1d
+@pytest.mark.trbdf2
+def test_tr_bdf2_flux_weight():
+    # Flux weighting is more accurate than group widths
+    solver = SolverData(**KWARGS)
+    materials, sources, geometry, quadrature, edges_g = uranium_slab(1e-8, 0.0, 4)
+    time_data = TimeDependentData(steps=6, dt=1e-8, time_disc=4)
+    reference = timed1d.time_dependent(
+        materials, sources, geometry, quadrature, solver, time_data
+    )
+    errors = []
+    for weight in [None, "flux"]:
+        flux, _, _, _ = vhybrid1d.adaptive_time_dependent(
+            materials,
+            sources,
+            geometry,
+            quadrature,
+            solver,
+            time_data,
+            edges_g,
+            [(22, 4)],
+            1.0,
+            weight=weight,
+            passes=3,
+        )
+        errors.append(np.linalg.norm(flux - reference) / np.linalg.norm(reference))
+    assert errors[1] < 0.25 * errors[0]
